@@ -1,0 +1,15 @@
+*.pt
+*.pth
+*.onnx
+*.engine
+data/
+outputs/
+__pycache__/
+.env
+*.mp4
+*.mov
+*.avi
+.venv/
+venv/
+*.py[cod]
+.pytest_cache/
