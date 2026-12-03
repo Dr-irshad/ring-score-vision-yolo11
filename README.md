@@ -35,12 +35,12 @@ The seven channels on every joint are normalized \(x'\), \(y'\), confidence, arm
 
 $$
 \text{arm}=\frac{\lVert\mathbf{p}_{9}-\mathbf{p}_{5}\rVert}{\lVert\mathbf{p}_{6}-\mathbf{p}_{5}\rVert},\quad
-\text{twist}=\operatorname{atan2}(p_{6y}-p_{5y},\,p_{6x}-p_{5x})
+\text{twist}=\mathrm{atan2}(p_{6y}-p_{5y},\,p_{6x}-p_{5x})
 $$
 
 $$
 \text{leg}=\frac{\lVert\mathbf{p}_{15}-\mathbf{p}_{11}\rVert}{\tau},\quad
-\text{lean}=\operatorname{atan2}(m_y-c_y,\,m_x-c_x)
+\text{lean}=\mathrm{atan2}(m_y-c_y,\,m_x-c_x)
 $$
 
 A fighter keeps a slot only while the box center drifts by at most 0.28 of the frame. A full window is classified only when wrist or elbow speed reaches 1.4 m/s.
