@@ -1,4 +1,10 @@
-"""Stage 3 — torso-normalized kinematic features and wrist/elbow speed gating."""
+"""Stage 3 — torso-normalized kinematic features and wrist/elbow speed gating.
+
+Image coordinates have their origin at the top-left. x increases to the right
+and y increases downward. The 7-channel layout is hip-centered and divided by
+torso length (shoulder midpoint to the left hip). The LSTM layout is
+shoulder-centered and divided by shoulder width.
+"""
 
 from __future__ import annotations
 
@@ -51,7 +57,21 @@ REFERENCE_CHANNEL_STD = np.array(
 
 
 def preprocess_raw_keypoints(xy: np.ndarray, scores: np.ndarray) -> np.ndarray | None:
-    """Pack a frame as (17, 3): pixel x, pixel y, confidence. Shoulders must be visible."""
+    """Pack a frame as ``(17, 3)``: pixel x, pixel y, confidence.
+
+    Parameters
+    ----------
+    xy :
+        Native pixels, shape ``(17, 2)``, origin top-left, y downward.
+    scores :
+        Per-joint confidence, shape ``(17,)``.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        Shape ``(17, 3)``, dtype float32. ``None`` when both shoulders have
+        confidence below 0.1.
+    """
     if float(scores[LEFT_SHOULDER]) < 0.1 and float(scores[RIGHT_SHOULDER]) < 0.1:
         return None
     packed = np.zeros((17, 3), dtype=np.float32)
@@ -62,7 +82,27 @@ def preprocess_raw_keypoints(xy: np.ndarray, scores: np.ndarray) -> np.ndarray |
 
 
 def normalize_keypoints_for_lstm(xy: np.ndarray, scores: np.ndarray) -> np.ndarray | None:
-    """Shoulder-centered, shoulder-width scaling of eight action joints → 16 values."""
+    """Shoulder-centered, shoulder-width scaling of eight action joints.
+
+    The anchor is the shoulder midpoint. Each kept joint is
+    ``(point - anchor) / shoulder_width``. Joints at or below the confidence
+    threshold stay zero. The eight joints are shoulders, elbows, wrists, and
+    hips, in that order.
+
+    Parameters
+    ----------
+    xy :
+        Native pixels, shape ``(17, 2)``.
+    scores :
+        Per-joint confidence, shape ``(17,)``.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        Shape ``(16,)``, dtype float32, ordered as ``(x, y)`` per action joint.
+        ``None`` when either shoulder is below ``JOINT_CONF_THRESH`` or the
+        shoulder width is degenerate.
+    """
     if float(scores[LEFT_SHOULDER]) < JOINT_CONF_THRESH or float(scores[RIGHT_SHOULDER]) < JOINT_CONF_THRESH:
         return None
     left = xy[LEFT_SHOULDER, :2].astype(np.float64)
@@ -95,6 +135,16 @@ def extract_7ch_features(sequence: np.ndarray) -> np.ndarray:
 
     Channels 3–6 describe the whole pose and are written onto every joint,
     which is the layout the 7-channel graph network was trained to read.
+
+    Parameters
+    ----------
+    sequence :
+        Raw keypoints, shape ``(T, 17, 3)``, with pixel x, pixel y, and confidence.
+
+    Returns
+    -------
+    numpy.ndarray
+        Shape ``(T, 17, 7)``, dtype float32.
     """
     frames = np.asarray(sequence, dtype=np.float64)
     features = np.zeros((frames.shape[0], 17, 7), dtype=np.float32)
@@ -137,7 +187,21 @@ def sequence_to_stgcn_tensor(
     mean: np.ndarray | None = None,
     std: np.ndarray | None = None,
 ) -> np.ndarray:
-    """(T, 17, 3) raw pixels → (7, T, 17) tensor with per-channel standardization."""
+    """Convert raw pixels to a channel-first ST-GCN tensor.
+
+    Parameters
+    ----------
+    frames :
+        Raw keypoints, shape ``(T, 17, 3)``.
+    mean, std :
+        Per-channel moments, each shape ``(7,)``. Defaults are
+        ``REFERENCE_CHANNEL_MEAN`` and ``REFERENCE_CHANNEL_STD``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Standardized features, shape ``(7, T, 17)``, dtype float32.
+    """
     combat = extract_7ch_features(frames)
     channel_mean = REFERENCE_CHANNEL_MEAN if mean is None else np.asarray(mean, dtype=np.float32).reshape(-1)
     channel_std = REFERENCE_CHANNEL_STD if std is None else np.asarray(std, dtype=np.float32).reshape(-1)
@@ -149,7 +213,25 @@ def sequence_to_stgcn_tensor(
 
 
 def normalize_keypoints_stgcn3(xy: np.ndarray, scores: np.ndarray) -> np.ndarray | None:
-    """Hip-centered (17, 3) frame for a legacy 3-channel ST-GCN checkpoint."""
+    """Hip-centered ``(17, 3)`` frame for a legacy 3-channel ST-GCN checkpoint.
+
+    Coordinates are ``(joint - hip_midpoint) / torso_length``. Here torso length
+    is the distance from the shoulder midpoint to the hip midpoint. Confidence
+    is copied unchanged.
+
+    Parameters
+    ----------
+    xy :
+        Native pixels, shape ``(17, 2)``.
+    scores :
+        Per-joint confidence, shape ``(17,)``.
+
+    Returns
+    -------
+    numpy.ndarray or None
+        Shape ``(17, 3)``, dtype float32. ``None`` when either hip or either
+        shoulder is below ``JOINT_CONF_THRESH``, or the torso length is degenerate.
+    """
     if float(scores[LEFT_HIP]) < JOINT_CONF_THRESH or float(scores[RIGHT_HIP]) < JOINT_CONF_THRESH:
         return None
     if float(scores[LEFT_SHOULDER]) < JOINT_CONF_THRESH or float(scores[RIGHT_SHOULDER]) < JOINT_CONF_THRESH:
@@ -192,6 +274,26 @@ class LimbSpeedGate:
         frame_w: int,
         frame_h: int,
     ) -> float:
+        """Update the gate and return the peak wrist/elbow speed in m/s.
+
+        Parameters
+        ----------
+        xy :
+            Native pixels, shape ``(17, 2)``.
+        scores :
+            Per-joint confidence, shape ``(17,)``.
+        timestamp_ms :
+            Frame time in milliseconds. A non-positive interval yields ``0``.
+        frame_w, frame_h :
+            Frame width and height. Displacement is divided by these sizes,
+            then scaled by ``NORM_TO_METERS`` (2.0). Elbows are multiplied by
+            ``ELBOW_SPEED_SCALE`` (0.85).
+
+        Returns
+        -------
+        float
+            Peak speed among the visible wrists and elbows, in meters per second.
+        """
         previous_xy = self._previous_xy
         previous_ms = self._previous_ms
         self._previous_xy = np.asarray(xy, dtype=np.float32).copy()
@@ -246,7 +348,23 @@ class TemporalWindow:
         return len(self._frames)
 
     def push(self, xy: np.ndarray, scores: np.ndarray) -> np.ndarray | None:
-        """Append one pose. Return a tensor when the window is full, else ``None``."""
+        """Append one pose and return a model-ready tensor once the window is full.
+
+        Parameters
+        ----------
+        xy :
+            Native pixels, shape ``(17, 2)``.
+        scores :
+            Per-joint confidence, shape ``(17,)``.
+
+        Returns
+        -------
+        numpy.ndarray or None
+            ``None`` until ``length`` valid frames have been stored, and when
+            the pose fails that representation's visibility check.
+            LSTM: ``(T, 16)``. 3-channel ST-GCN: ``(3, T, 17)``.
+            7-channel ST-GCN: ``(7, T, 17)``.
+        """
         if self.kind == "lstm":
             vector = normalize_keypoints_for_lstm(xy, scores)
             if vector is None:

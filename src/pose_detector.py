@@ -1,8 +1,15 @@
-"""Stage 1 — YOLO11-Pose inference with letterbox removal and COCO-17 keypoints."""
+"""Stage 1 — YOLO11-Pose inference with letterbox removal and COCO-17 keypoints.
+
+Coordinate convention: native image pixels after letterbox removal. The origin
+is the top-left corner of the source frame, x increases to the right, and y
+increases downward. ``cx_norm`` and ``cy_norm`` divide the box center by the
+frame width and height.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
 
@@ -34,7 +41,21 @@ DEFAULT_POSE_WEIGHTS = "yolo11s-pose.pt"
 
 @dataclass
 class PoseInstance:
-    """One person in the native source frame."""
+    """One person in the native source frame.
+
+    Attributes
+    ----------
+    xy :
+        Keypoint coordinates, shape ``(17, 2)``, dtype float32, native pixels.
+    scores :
+        Per-joint confidence, shape ``(17,)``, dtype float32.
+    bbox_xyxy :
+        Bounding box, shape ``(4,)``, dtype float32, ordered ``(x1, y1, x2, y2)``.
+    confidence :
+        Detector box confidence.
+    cx_norm, cy_norm :
+        Box center divided by frame width and height.
+    """
 
     xy: np.ndarray
     scores: np.ndarray
@@ -52,7 +73,21 @@ class PoseInstance:
 
 
 def letterbox_gain_pad(orig_h: int, orig_w: int, imgsz: int) -> tuple[float, tuple[float, float]]:
-    """Square letterbox gain and (pad_x, pad_y) used by Ultralytics preprocessing."""
+    """Square letterbox gain and ``(pad_x, pad_y)`` used by Ultralytics preprocessing.
+
+    Parameters
+    ----------
+    orig_h, orig_w :
+        Source frame height and width in pixels.
+    imgsz :
+        Square inference canvas size.
+
+    Returns
+    -------
+    tuple[float, tuple[float, float]]
+        ``(gain, (pad_x, pad_y))``. ``gain`` scales the source into the canvas.
+        Padding is centered on that canvas.
+    """
     height = max(int(orig_h), 1)
     width = max(int(orig_w), 1)
     gain = min(imgsz / height, imgsz / width)
@@ -62,7 +97,20 @@ def letterbox_gain_pad(orig_h: int, orig_w: int, imgsz: int) -> tuple[float, tup
 
 
 def strip_letterbox(xy: np.ndarray, orig_h: int, orig_w: int, imgsz: int) -> np.ndarray:
-    """Map coordinates on the padded square canvas back to native source pixels."""
+    """Map coordinates on the padded square canvas back to native source pixels.
+
+    Parameters
+    ----------
+    xy :
+        Canvas coordinates, shape ``(J, 2)``.
+    orig_h, orig_w, imgsz :
+        Source size and square canvas size.
+
+    Returns
+    -------
+    numpy.ndarray
+        Native pixels, shape ``(J, 2)``, dtype float32, clipped to the frame.
+    """
     gain, (pad_x, pad_y) = letterbox_gain_pad(orig_h, orig_w, imgsz)
     out = np.asarray(xy, dtype=np.float32).copy()
     if gain <= 0.0:
@@ -97,7 +145,20 @@ def _looks_like_letterbox(xy: np.ndarray, orig_h: int, orig_w: int, imgsz: int) 
 
 
 def keypoints_to_native(xy: np.ndarray, orig_h: int, orig_w: int, imgsz: int) -> np.ndarray:
-    """Return COCO keypoints in native pixels, stripping letterbox padding when it is still present."""
+    """Return COCO keypoints in native pixels, stripping letterbox padding when it is still present.
+
+    Parameters
+    ----------
+    xy :
+        Keypoint coordinates, shape ``(17, 2)``, either native pixels or canvas pixels.
+    orig_h, orig_w, imgsz :
+        Source size and square canvas size.
+
+    Returns
+    -------
+    numpy.ndarray
+        Native pixels, shape ``(17, 2)``, dtype float32.
+    """
     coords = np.asarray(xy, dtype=np.float32)
     if _looks_like_letterbox(coords, orig_h, orig_w, imgsz):
         unpadded = strip_letterbox(coords, orig_h, orig_w, imgsz)
@@ -112,7 +173,20 @@ def keypoints_to_native(xy: np.ndarray, orig_h: int, orig_w: int, imgsz: int) ->
 
 
 def xy_from_normalized(xyn: np.ndarray, orig_w: int, orig_h: int) -> np.ndarray:
-    """Ultralytics normalized keypoints (0–1 on the source frame) to native pixels."""
+    """Ultralytics normalized keypoints (0–1 on the source frame) to native pixels.
+
+    Parameters
+    ----------
+    xyn :
+        Normalized coordinates, shape ``(J, 2)``, x and y on the source frame.
+    orig_w, orig_h :
+        Source frame width and height in pixels.
+
+    Returns
+    -------
+    numpy.ndarray
+        Native pixels, shape ``(J, 2)``, dtype float32.
+    """
     out = np.asarray(xyn, dtype=np.float32).copy()
     out[:, 0] = np.clip(out[:, 0] * float(orig_w), 0.0, float(max(orig_w, 0)))
     out[:, 1] = np.clip(out[:, 1] * float(orig_h), 0.0, float(max(orig_h, 0)))
@@ -124,6 +198,8 @@ class PoseDetector:
 
     ``weights`` accepts a public checkpoint name such as ``yolo11s-pose.pt``
     or a relative path supplied on the command line. No local machine path is assumed.
+    ``detect`` reads one BGR frame of shape ``(H, W, 3)`` and returns COCO-17
+    instances in native pixels.
     """
 
     def __init__(
@@ -143,7 +219,7 @@ class PoseDetector:
         self.imgsz = int(imgsz)
         self.device = device
         self.max_det = int(max_det)
-        self._model = None
+        self._model: Any = None
 
     def _resolve_device(self) -> str:
         if self.device:
@@ -152,7 +228,7 @@ class PoseDetector:
 
         return "0" if torch.cuda.is_available() else "cpu"
 
-    def _load(self):
+    def _load(self) -> Any:
         if self._model is None:
             from ultralytics import YOLO
 
@@ -160,7 +236,18 @@ class PoseDetector:
         return self._model
 
     def detect(self, frame_bgr: np.ndarray) -> list[PoseInstance]:
-        """Run pose inference and return COCO-17 instances in native pixels."""
+        """Run pose inference and return COCO-17 instances in native pixels.
+
+        Parameters
+        ----------
+        frame_bgr :
+            One source frame, shape ``(H, W, 3)``, BGR channel order.
+
+        Returns
+        -------
+        list[PoseInstance]
+            Detections in native pixels. Empty when the frame has no person.
+        """
         if frame_bgr is None or getattr(frame_bgr, "size", 0) == 0:
             return []
 
@@ -178,7 +265,7 @@ class PoseDetector:
             return []
         return self._parse_result(results[0])
 
-    def _parse_result(self, result) -> list[PoseInstance]:
+    def _parse_result(self, result: Any) -> list[PoseInstance]:
         import torch
 
         keypoints = result.keypoints

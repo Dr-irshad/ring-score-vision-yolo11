@@ -1,4 +1,11 @@
-"""Stage 2 — two-slot multi-subject association with normalized center-drift gating."""
+"""Stage 2 — two-slot multi-subject association with normalized center-drift gating.
+
+Centers are the bounding-box midpoint divided by frame width and height, so
+both axes are in frame-normalized units. A detection replaces a slot only when
+its Euclidean drift from that slot's last center is at most ``LOCK_MAX_DRIFT``
+(0.28). An empty observation list leaves every slot vacant and does not move
+the stored centers.
+"""
 
 from __future__ import annotations
 
@@ -16,7 +23,16 @@ MAX_PAIR_SEPARATION = 0.70
 
 @dataclass
 class SubjectObservation:
-    """Normalized box center plus a ranking score from the pose detector."""
+    """Normalized box center plus a ranking score from the pose detector.
+
+    Attributes
+    ----------
+    cx_norm, cy_norm :
+        Box center divided by frame width and height.
+    score :
+        Ranking score. Larger bodies with higher keypoint confidence rank first
+        when a slot is still empty.
+    """
 
     cx_norm: float
     cy_norm: float
@@ -49,7 +65,21 @@ class SlotTracker:
         self.locked = False
 
     def update(self, observations: list[SubjectObservation]) -> list[int | None]:
-        """Return a detection index for each slot. ``None`` means the slot is empty."""
+        """Assign detections to slots under the drift gate.
+
+        Parameters
+        ----------
+        observations :
+            Frame-normalized box centers for this frame. An empty list leaves
+            every slot vacant and keeps the last centers.
+
+        Returns
+        -------
+        list[int | None]
+            Length ``max_slots``. Each entry is an index into ``observations``,
+            or ``None`` when that slot is empty. A stored center accepts a
+            detection only when the Euclidean drift is at most ``max_drift``.
+        """
         assigned: list[int | None] = [None] * self.max_slots
         if not observations:
             return assigned

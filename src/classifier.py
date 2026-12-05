@@ -3,6 +3,10 @@
 Layer names match the research checkpoints (`st_gcn1` / `st_gcn2` / `st_gcn3`,
 `spatial_conv`, `temporal_conv`, buffer `A`) so a trained state dict loads
 without renaming. Omit the checkpoint path to build a randomly initialized network.
+
+ST-GCN consumes ``(N, C, T, 17)`` and returns logits ``(N, num_classes)``.
+The 7-channel network uses ``C = 7``. The legacy network uses ``C = 3``.
+The LSTM consumes ``(N, T, F)`` with ``F = 16`` in the research baseline.
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ LSTM_LABELS: tuple[str, ...] = ("Jab", "Cross", "Hook", "Uppercut")
 
 
 class SkeletonGraph:
-    """COCO-17 skeleton with a symmetrically normalized adjacency."""
+    """COCO-17 skeleton with a symmetrically normalized adjacency of shape ``(17, 17)``."""
 
     def __init__(self) -> None:
         self.num_nodes = 17
@@ -54,6 +58,7 @@ class SkeletonGraph:
         )
 
     def adjacency(self) -> torch.Tensor:
+        """Return the symmetrically normalized adjacency, shape ``(17, 17)``."""
         matrix = np.zeros((self.num_nodes, self.num_nodes), dtype=np.float32)
         for start, end in self.edges:
             matrix[start, end] = 1.0
@@ -69,7 +74,11 @@ class SkeletonGraph:
 
 
 class SpatialTemporalGraphConv(nn.Module):
-    """Graph convolution over joints, then a temporal convolution."""
+    """Graph convolution over joints, then a temporal convolution.
+
+    Input shape is ``(N, C_in, T, V)`` with ``V = 17``. Output shape is
+    ``(N, C_out, T, V)``.
+    """
 
     def __init__(
         self,
@@ -100,6 +109,18 @@ class SpatialTemporalGraphConv(nn.Module):
             )
 
     def forward(self, features: torch.Tensor) -> torch.Tensor:
+        """Apply one spatial-temporal graph block.
+
+        Parameters
+        ----------
+        features :
+            Shape ``(N, C_in, T, V)`` with ``V = 17``.
+
+        Returns
+        -------
+        torch.Tensor
+            Shape ``(N, C_out, T, V)``.
+        """
         residual = self.shortcut(features)
         hidden = self.spatial_conv(features)
         hidden = torch.einsum("nctv,vw->nctw", hidden, self.A)
@@ -109,7 +130,10 @@ class SpatialTemporalGraphConv(nn.Module):
 
 
 class STGCNClassifier(nn.Module):
-    """Legacy 3-channel network on normalized (x, y, confidence)."""
+    """Legacy 3-channel network on normalized (x, y, confidence).
+
+    Forward input is ``(N, 3, T, 17)``. Forward output is ``(N, num_classes)``.
+    """
 
     def __init__(self, adjacency: torch.Tensor, num_classes: int = 10) -> None:
         super().__init__()
@@ -126,6 +150,18 @@ class STGCNClassifier(nn.Module):
         )
 
     def forward(self, features: torch.Tensor) -> torch.Tensor:
+        """Classify a batch of 3-channel skeleton windows.
+
+        Parameters
+        ----------
+        features :
+            Shape ``(N, 3, T, 17)``.
+
+        Returns
+        -------
+        torch.Tensor
+            Class logits, shape ``(N, num_classes)``.
+        """
         hidden = self.st_gcn1(features)
         hidden = self.st_gcn2(hidden)
         hidden = self.st_gcn3(hidden)
@@ -134,7 +170,10 @@ class STGCNClassifier(nn.Module):
 
 
 class STGCNClassifier7(nn.Module):
-    """7-channel network on hip-centered combat features."""
+    """7-channel network on hip-centered combat features.
+
+    Forward input is ``(N, 7, T, 17)``. Forward output is ``(N, num_classes)``.
+    """
 
     def __init__(self, adjacency: torch.Tensor, num_classes: int = 10) -> None:
         super().__init__()
@@ -156,6 +195,18 @@ class STGCNClassifier7(nn.Module):
         )
 
     def forward(self, features: torch.Tensor) -> torch.Tensor:
+        """Classify a batch of 7-channel skeleton windows.
+
+        Parameters
+        ----------
+        features :
+            Shape ``(N, 7, T, 17)``.
+
+        Returns
+        -------
+        torch.Tensor
+            Class logits, shape ``(N, num_classes)``.
+        """
         hidden = self.st_gcn1(features)
         hidden = self.st_gcn2(hidden)
         hidden = self.st_gcn3(hidden)
@@ -164,7 +215,11 @@ class STGCNClassifier7(nn.Module):
 
 
 class LSTMClassifier(nn.Module):
-    """Two-layer LSTM over a per-frame kinematic vector."""
+    """Two-layer LSTM over a per-frame kinematic vector.
+
+    Forward input is ``(N, T, F)``. The research baseline uses ``F = 16``.
+    Forward output is ``(N, num_classes)``.
+    """
 
     def __init__(
         self,
@@ -187,6 +242,18 @@ class LSTMClassifier(nn.Module):
         self.fc = nn.Linear(hidden_size, num_classes)
 
     def forward(self, features: torch.Tensor) -> torch.Tensor:
+        """Classify a batch of kinematic sequences.
+
+        Parameters
+        ----------
+        features :
+            Shape ``(N, T, F)``. The research baseline uses ``F = 16``.
+
+        Returns
+        -------
+        torch.Tensor
+            Class logits, shape ``(N, num_classes)``. The recurrent state is zeros.
+        """
         batch = features.size(0)
         h0 = features.new_zeros(self.num_layers, batch, self.hidden_size)
         c0 = features.new_zeros(self.num_layers, batch, self.hidden_size)
@@ -330,7 +397,20 @@ class SequenceClassifier:
         self.model = model.to(self.device).eval()
 
     def predict(self, features: np.ndarray) -> tuple[str, float]:
-        """Classify one window. ST-GCN expects ``(C, T, 17)``; LSTM expects ``(T, F)``."""
+        """Classify one window.
+
+        Parameters
+        ----------
+        features :
+            ST-GCN: ``(C, T, 17)`` with ``C`` equal to 7 or 3.
+            LSTM: ``(T, F)`` with ``F`` equal to the checkpoint input size
+            (16 in the research baseline).
+
+        Returns
+        -------
+        tuple[str, float]
+            Predicted label and softmax confidence.
+        """
         array = np.asarray(features, dtype=np.float32)
         tensor = torch.tensor(array.tolist(), dtype=torch.float32, device=self.device).unsqueeze(0)
         with torch.inference_mode():
